@@ -2,7 +2,7 @@
 
 Oracle Cloud's **Always Free ARM instance** (`VM.Standard.A1.Flex`, up to 2 OCPU / 12 GB RAM)
 is often unavailable in popular regions such as Mumbai, Hyderabad, Frankfurt or Ashburn,
-failing with **"Out of host capacity"**.
+failing with **"Out of host capacity"**. 
 
 This project runs on **GitHub Actions** every 15 minutes, retries the launch about once a
 minute, and as soon as Oracle has capacity it creates the instance and **emails you** the
