@@ -12,11 +12,13 @@ it logs goes through redact(), and the sensitive details are sent only by email.
 All configuration comes from environment variables (see README.md).
 """
 
+import json
 import os
 import re
 import smtplib
 import sys
 import time
+import urllib.request
 from email.message import EmailMessage
 
 import oci
@@ -34,6 +36,7 @@ _REDACT_PATTERNS = [
     (re.compile(r"\b[A-Za-z0-9]{4}:[A-Z]{2}-[A-Z]+-\d-(AD-\d)\b"), r"****:\1"),
     (re.compile(r"(?:[0-9a-f]{2}:){15}[0-9a-f]{2}", re.I), "**:**"),
     (re.compile(r"-----BEGIN[\s\S]*?-----END[^-]*-----"), "[private key]"),
+    (re.compile(r"\b\d{6,}:[A-Za-z0-9_-]{20,}\b"), "[telegram-token]"),
     (re.compile(r"https?://\S+"), "[url]"),  # SDK errors embed OCIDs in URLs
 ]
 
@@ -136,6 +139,11 @@ SMTP_USER = env("SMTP_USER")
 SMTP_PASS = env("SMTP_PASS")
 EMAIL_TO = env("EMAIL_TO", SMTP_USER)
 
+TELEGRAM_BOT_TOKEN = env("TELEGRAM_BOT_TOKEN")
+TELEGRAM_CHAT_ID = env("TELEGRAM_CHAT_ID")
+mask(TELEGRAM_BOT_TOKEN)
+mask(TELEGRAM_CHAT_ID)
+
 NO_RETRY = oci.retry.NoneRetryStrategy()
 
 # --------------------------------------------------------------------------- #
@@ -172,6 +180,35 @@ def send_email(subject, body):
         log("Email sent.")
     except Exception as exc:  # never let email failure hide a created instance
         log(f"Email failed: {type(exc).__name__}: {exc}")
+
+
+def send_telegram(text):
+    """Send a notification message via Telegram Bot API."""
+    if not (TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID):
+        log("Telegram not configured (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) - skipping Telegram.")
+        return
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = json.dumps({"chat_id": TELEGRAM_CHAT_ID, "text": text}).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            if resp.status >= 400:
+                log(f"Telegram failed: HTTP {resp.status}")
+                return
+        log("Telegram notification sent.")
+    except Exception as exc:  # never let notification failure hide a created instance
+        log(f"Telegram failed: {type(exc).__name__}: {exc}")
+
+
+def notify(subject, body):
+    """Send notifications to all configured channels (email and Telegram)."""
+    send_email(subject, body)
+    send_telegram(f"{subject}\n\n{body}")
 
 
 def is_capacity_error(err):
@@ -329,7 +366,7 @@ def run():
                     log(f"#{attempt} {size}: service limit exceeded")
                     limit_hits += 1
                     if limit_hits == len(SHAPE_CONFIGS):
-                        send_email(
+                        notify(
                             "OCI sniper stopped: limit exceeded",
                             f"Every size was refused with a limit error:\n{err.message}\n\n"
                             "You probably already use your free A1 quota on another instance.",
@@ -349,8 +386,8 @@ def run():
             ip = public_ip_of(compute, network, inst.id)
             mask(ip)
             ip_text = ip or "(not assigned yet - check the console)"
-            log(f"SUCCESS: instance is {state}. Details sent by email (not logged).")
-            send_email(
+            log(f"SUCCESS: instance is {state}. Details sent via configured notifications (not logged).")
+            notify(
                 "OCI instance created",
                 f"Your Oracle Cloud instance is ready.\n\n"
                 f"Name:      {DISPLAY_NAME}\n"
